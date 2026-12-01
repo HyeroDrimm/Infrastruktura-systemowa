@@ -2,66 +2,206 @@
 
 ## Opis projektu
 
-Projekt pokazuje komunikację dwóch kontenerów Docker uruchamianych jednym plikiem Docker Compose. Kontenery wymieniają się wiadomościami w formie prostego handshake'u. Każdy kontener jest dostępny w przeglądarce pod innym adresem localhost.
+Projekt składa się z trzech kontenerów Docker - sender, firewall i receiver - uruchamianych jednym plikiem Docker Compose. Użytkownik wpisuje wiadomość na stronie nadawcy (sender). Wiadomość trafia do filtra (firewall), który zamienia zakazane słowa na gwiazdki. Odfiltrowana wiadomość trafia do odbiorcy (receiver) i jest widoczna na jego stronie. Wszystkie wiadomości są zapisywane w bazie Redis.
+
+Usługi sender, firewall i receiver są napisane w Pythonie z użyciem biblioteki Flask.
 
 ## Skład projektu
 
-- Kontener A - inicjator, wysyła zapytanie do kontenera B
-- Kontener B - odbiorca, odpowiada na zapytanie kontenera A
-- docker-compose.yaml - uruchamia oba kontenery i tworzy sieć między nimi
+- sender.py - strona nadawcy z polem do wpisania wiadomości i listą wysłanych wiadomości
+- firewall.py - filtruje wiadomości, zapisuje historię filtrowania i pokazuje ją na swojej stronie
+- receiver.py - strona odbiorcy z listą odebranych wiadomości
+- Dockerfile - jeden obraz dla usług sender, firewall i receiver
+- requirements.txt - biblioteki Pythona: flask, redis, requests
+- docker-compose.yml - uruchamia wszystkie kontenery i tworzy sieć między nimi
+
+Historia wiadomości jest przechowywana w bazie danych Redis uruchamianej z oficjalnego obrazu.
 
 ## Architektura
 
 ```
-Kontener A (localhost:8081)
+sender (localhost:5000)
         |
-   sieć Docker
+firewall (localhost:5001)
         |
-Kontener B (localhost:8082)
+receiver (localhost:5002)
+
+sender, firewall, receiver
+        |
+redis (tylko sieć Docker)
 ```
 
-Kontenery komunikują się przez sieć Docker utworzoną przez Compose. Kontener A łączy się z kontenerem B po nazwie usługi zdefiniowanej w pliku docker-compose.yaml. Porty 8081 i 8082 są przykładowe i można je zmienić w konfiguracji.
+Kontenery komunikują się przez sieć Docker utworzoną przez Compose. Usługi wskazują się nawzajem po nazwach z pliku docker-compose.yml, a nie po adresach IP.
+
+- sender wysyła wiadomości na adres http://firewall:5001
+- firewall przekazuje wiadomości na adres http://receiver:5002
+- wszystkie trzy usługi łączą się z bazą pod nazwą redis
+
+Porty:
+
+- 5000 - strona nadawcy, udostępniona na hoście
+- 5001 - strona firewalla, udostępniona na hoście
+- 5002 - strona odbiorcy, udostępniona na hoście
+- 6379 - port Redisa, dostępny tylko wewnątrz sieci Docker
+
+## Opis komponentów
+
+### sender
+
+Wyświetla formularz do wysłania wiadomości i listę wysłanych wiadomości. Każda wiadomość dostaje godzinę wysłania i status:
+
+- delivered - wiadomość dotarła do odbiorcy
+- firewall ok, receiver down - firewall odebrał wiadomość, ale odbiorca nie odpowiada
+- firewall down - firewall nie odpowiada
+
+Adresy:
+
+- / - strona nadawcy
+- /send - przyjmuje nową wiadomość i wysyła ją do firewalla
+- /history - zwraca listę wysłanych wiadomości
+
+### firewall
+
+Odbiera wiadomość od sendera, zamienia zakazane słowa na gwiazdki i przekazuje wynik do receivera. Każdą wiadomość zapisuje w Redisie wraz z informacją, które słowa zostały zamienione. Na swojej stronie pokazuje listę zakazanych słów i historię filtrowania.
+
+Adresy:
+
+- / - strona firewalla
+- /filter - przyjmuje wiadomość do odfiltrowania
+- /history - zwraca historię filtrowania
+
+### receiver
+
+Odbiera odfiltrowane wiadomości od firewalla, zapisuje je w Redisie i wyświetla na swojej stronie.
+
+Adresy:
+
+- / - strona odbiorcy
+- /receive - przyjmuje wiadomość od firewalla
+- /history - zwraca listę odebranych wiadomości
+
+### Baza danych Redis
+
+Usługa pomocnicza uruchamiana z oficjalnego obrazu redis:7-alpine. Przechowuje trzy listy:
+
+- sent - wiadomości wysłane przez sendera
+- firewall - historia filtrowania
+- received - wiadomości odebrane przez receivera
+
+Strony wszystkich trzech usług odświeżają się automatycznie co sekundę.
 
 ## Przebieg komunikacji
 
-1. Kontener A wysyła do kontenera B zapytanie "Czy istniejesz?"
-2. Kontener B odbiera zapytanie i odsyła odpowiedź "Tak, istnieję!"
-3. Kontener A po otrzymaniu odpowiedzi wyświetla komunikat "Świetnie!"
+1. Użytkownik wpisuje wiadomość na stronie sender i klika Send
+2. Sender wysyła wiadomość do firewalla
+3. Firewall zamienia zakazane słowa na gwiazdki
+4. Firewall przekazuje odfiltrowaną wiadomość do receivera
+5. Firewall zapisuje wiadomość wraz z listą zamienionych słów
+6. Receiver zapisuje i wyświetla odebraną wiadomość
+7. Sender zapisuje wiadomość ze statusem dostarczenia
 
-## Co widać w kontenerach
+## Zasady filtrowania
 
-### Kontener A - http://localhost:8081
+Firewall zamienia tylko całe słowa. Każda litera zakazanego słowa jest zamieniana na gwiazdkę, więc długość słowa się nie zmienia. Wielkość liter nie ma znaczenia.
 
-Widoczna jest wiadomość wysłana do kontenera B, odpowiedź otrzymana od kontenera B oraz komunikat "Świetnie!".
-
-```
-[A] Wysłano do B: Czy istniejesz?
-[A] Odebrano od B: Tak, istnieję!
-[A] Świetnie!
-```
-
-### Kontener B - http://localhost:8082
-
-Widoczne jest zapytanie nadesłane przez kontener A oraz odpowiedź wysłana do kontenera A.
+Przykład dla zakazanego słowa "hate":
 
 ```
-[B] Odebrano od A: Czy istniejesz?
-[B] Wysłano do A: Tak, istnieję!
+Wysłano:    I hate this hateful day
+Po filtrze: I **** this hateful day
 ```
+
+Słowo "hateful" nie zostało zamienione, bo nie jest całym zakazanym słowem.
+
+Przykładowy wpis zapisany przez firewall:
+
+```
+{
+  "time": "18:05:12",
+  "original": "I hate this hateful day",
+  "filtered": "I **** this hateful day",
+  "replaced": ["hate"],
+  "delivered": true
+}
+```
+
+## Konfiguracja
+
+Zakazane słowa ustawia zmienna środowiskowa BANNED_WORDS w sekcji environment usługi firewall w pliku docker-compose.yml. Słowa oddziela się przecinkami.
+
+```
+BANNED_WORDS: "idiot,stupid,damn,hate"
+```
+
+Zmiana tej zmiennej zmienia działanie filtra bez przebudowy obrazu. Wystarczy ponownie uruchomić kontenery.
+
+Dockerfile korzysta z oficjalnego obrazu python:3.12-slim. Biblioteki instalowane są z opcją --no-cache-dir, żeby nie powiększać obrazu. Zmienna PYTHONUNBUFFERED=1 sprawia, że logi usług są widoczne od razu w docker compose logs.
+
+Usługi sender, firewall i receiver są budowane z tego samego Dockerfile, a różnią się poleceniem uruchomienia ustawionym w sekcji command.
+
+## Zależności między usługami
+
+- receiver uruchamia się po redisie
+- firewall uruchamia się po redisie i receiverze
+- sender uruchamia się po redisie i firewallu
 
 ## Uruchomienie
 
-W katalogu z plikiem docker-compose.yaml należy wykonać polecenie:
+Na czystym środowisku należy wykonać polecenia:
 
 ```
+git clone https://github.com/LOGIN/NAZWA-REPO.git
+cd NAZWA-REPO
 docker compose up --build
 ```
 
 Następnie w przeglądarce otworzyć adresy:
 
-- Kontener A - http://localhost:8081
-- Kontener B - http://localhost:8082
+- sender - http://localhost:5000
+- firewall - http://localhost:5001
+- receiver - http://localhost:5002
 
-## Podsumowanie
+## Weryfikacja
 
-Projekt pokazuje uruchamianie kilku kontenerów jednym plikiem Docker Compose, komunikację między nimi w sieci Docker z użyciem nazw usług oraz wystawienie każdego kontenera pod osobnym adresem localhost.
+1. Sprawdzić, czy wszystkie kontenery działają
+
+```
+docker compose ps
+```
+
+2. Wysłać na stronie sender wiadomość z zakazanym słowem, np. I hate this hateful day
+3. Sprawdzić, czy na stronie sender wiadomość ma status delivered
+4. Sprawdzić, czy na stronie receiver słowo hate zostało zamienione na gwiazdki
+5. Sprawdzić, czy na stronie firewall widać oryginalną treść, treść po filtrze i zamienione słowo
+6. Sprawdzić logi firewalla
+
+```
+docker compose logs firewall
+```
+
+7. Sprawdzić zapis w bazie Redis
+
+```
+docker compose exec redis redis-cli LRANGE firewall 0 -1
+```
+
+8. Zatrzymać receivera i wysłać kolejną wiadomość
+
+```
+docker compose stop receiver
+```
+
+Na stronie sender wiadomość powinna dostać status firewall ok, receiver down.
+
+## Trwałość danych
+
+Historia wiadomości jest przechowywana w bazie Redis.
+
+1. Wysłać kilka wiadomości
+2. Uruchomić ponownie kontenery
+
+```
+docker compose restart
+```
+
+3. Sprawdzić, czy historia na stronach sender, firewall i receiver nadal zawiera wcześniejsze wiadomości
