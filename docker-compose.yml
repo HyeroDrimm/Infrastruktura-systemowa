@@ -1,0 +1,31 @@
+services:
+  redis:
+    image: redis:7-alpine
+
+  sender:
+    build: .
+    command: python sender.py
+    ports:
+      - "5000:5000"
+    depends_on:
+      - redis
+      - firewall
+
+  firewall:
+    build: .
+    command: python firewall.py
+    ports:
+      - "5001:5001"
+    environment:
+      BANNED_WORDS: "idiot,stupid,damn,hate"
+    depends_on:
+      - redis
+      - receiver
+
+  receiver:
+    build: .
+    command: python receiver.py
+    ports:
+      - "5002:5002"
+    depends_on:
+      - redis
