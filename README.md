@@ -150,8 +150,8 @@ Usługi sender, firewall i receiver są budowane z tego samego Dockerfile, a ró
 Na czystym środowisku należy wykonać polecenia:
 
 ```
-git clone https://github.com/LOGIN/NAZWA-REPO.git
-cd NAZWA-REPO
+git clone https://github.com/HyeroDrimm/Infrastruktura-systemowa.git
+cd .../Infrastruktura-systemowa
 docker compose up --build
 ```
 
