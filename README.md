@@ -2,40 +2,39 @@
 
 ## Opis projektu
 
-Projekt składa się z trzech kontenerów Docker - sender, firewall i receiver - uruchamianych jednym plikiem Docker Compose. Użytkownik wpisuje wiadomość na stronie nadawcy (sender). Wiadomość trafia do filtra (firewall), który zamienia zakazane słowa na gwiazdki. Odfiltrowana wiadomość trafia do odbiorcy (receiver) i jest widoczna na jego stronie. Wszystkie wiadomości są zapisywane w bazie Redis.
+Projekt składa się z czterech kontenerów Docker (sender, firewall, receiver i redis) uruchamianych jednym plikiem Docker Compose. Użytkownik wpisuje wiadomość na stronie nadawcy (sender). Wiadomość trafia do filtra (firewall), który zamienia zakazane słowa na gwiazdki. Odfiltrowana wiadomość trafia do odbiorcy (receiver) i jest widoczna na jego stronie. Historia wiadomości wszystkich usług jest zapisywana w bazie danych Redis.
 
 Usługi sender, firewall i receiver są napisane w Pythonie z użyciem biblioteki Flask.
 
 ## Skład projektu
 
-- sender.py - strona nadawcy z polem do wpisania wiadomości i listą wysłanych wiadomości
-- firewall.py - filtruje wiadomości, zapisuje historię filtrowania i pokazuje ją na swojej stronie
-- receiver.py - strona odbiorcy z listą odebranych wiadomości
+Kontenery:
+
+- sender - strona nadawcy z polem do wpisania wiadomości i listą wysłanych wiadomości
+- firewall - filtruje wiadomości, zapisuje historię filtrowania i pokazuje ją na swojej stronie
+- receiver - strona odbiorcy z listą odebranych wiadomości
+- redis - baza danych przechowująca historię wiadomości wszystkich usług
+
+Pliki:
+
+- sender.py, firewall.py, receiver.py - kod usług
 - Dockerfile - jeden obraz dla usług sender, firewall i receiver
 - requirements.txt - biblioteki Pythona: flask, redis, requests
 - docker-compose.yml - uruchamia wszystkie kontenery i tworzy sieć między nimi
-
-Historia wiadomości jest przechowywana w bazie danych Redis uruchamianej z oficjalnego obrazu.
+- architektura.png - diagram architektury
 
 ## Architektura
 
-```
-sender (localhost:5000)
-        |
-firewall (localhost:5001)
-        |
-receiver (localhost:5002)
+![Diagram architektury](architektura.png)
 
-sender, firewall, receiver
-        |
-redis (tylko sieć Docker)
-```
+Wszystkie cztery kontenery działają w jednej sieci Docker utworzonej przez Compose. Usługi wskazują się nawzajem po nazwach z pliku docker-compose.yml, a nie po adresach IP.
 
-Kontenery komunikują się przez sieć Docker utworzoną przez Compose. Usługi wskazują się nawzajem po nazwach z pliku docker-compose.yml, a nie po adresach IP.
+Relacje między kontenerami:
 
-- sender wysyła wiadomości na adres http://firewall:5001
-- firewall przekazuje wiadomości na adres http://receiver:5002
-- wszystkie trzy usługi łączą się z bazą pod nazwą redis
+- sender wysyła wiadomości do firewalla na adres http://firewall:5001/filter
+- firewall przekazuje odfiltrowane wiadomości do receivera na adres http://receiver:5002/receive
+- sender, firewall i receiver zapisują swoje dane w kontenerze redis, każda usługa na osobnej liście
+- redis nie łączy się z nikim sam, tylko odpowiada na zapytania pozostałych usług
 
 Porty:
 
@@ -80,15 +79,118 @@ Adresy:
 - /receive - przyjmuje wiadomość od firewalla
 - /history - zwraca listę odebranych wiadomości
 
-### Baza danych Redis
+### redis
 
-Usługa pomocnicza uruchamiana z oficjalnego obrazu redis:7-alpine. Przechowuje trzy listy:
+Kontener z oficjalnego obrazu redis:7-alpine. Przechowuje trzy listy:
 
 - sent - wiadomości wysłane przez sendera
 - firewall - historia filtrowania
 - received - wiadomości odebrane przez receivera
 
-Strony wszystkich trzech usług odświeżają się automatycznie co sekundę.
+Strony usług sender, firewall i receiver odświeżają się automatycznie co sekundę.
+
+## Struktura pliku docker-compose.yml
+
+```
+services:
+  redis:
+    image: redis:7-alpine
+
+  sender:
+    build: .
+    command: python sender.py
+    ports:
+      - "5000:5000"
+    depends_on:
+      - redis
+      - firewall
+
+  firewall:
+    build: .
+    command: python firewall.py
+    ports:
+      - "5001:5001"
+    environment:
+      BANNED_WORDS: "idiot,stupid,damn,hate"
+    depends_on:
+      - redis
+      - receiver
+
+  receiver:
+    build: .
+    command: python receiver.py
+    ports:
+      - "5002:5002"
+    depends_on:
+      - redis
+```
+
+Znaczenie poszczególnych elementów:
+
+- services - lista usług, czyli kontenerów do uruchomienia. Nazwa usługi (redis, sender, firewall, receiver) jest jednocześnie nazwą, pod którą kontener jest widoczny w sieci Docker.
+- image - gotowy obraz pobierany z Docker Hub. Używa go tylko redis, bo nie potrzebuje własnego kodu.
+- build: . - obraz jest budowany z pliku Dockerfile w bieżącym katalogu. Kropka oznacza katalog, w którym leży docker-compose.yml.
+- command - polecenie uruchamiane w kontenerze po starcie. Szczegóły w następnym rozdziale.
+- ports - przekierowanie portów w formacie "port_na_hoście:port_w_kontenerze". Na przykład "5000:5000" oznacza, że adres localhost:5000 na komputerze prowadzi do portu 5000 w kontenerze sender. Redis nie ma sekcji ports, więc jest dostępny tylko dla innych kontenerów.
+- environment - zmienne środowiskowe przekazywane do kontenera. Firewall odczytuje z nich listę zakazanych słów.
+- depends_on - kolejność uruchamiania. Usługa startuje dopiero po uruchomieniu usług z tej listy. Compose nie czeka przy tym, aż usługa będzie gotowa do pracy, tylko aż jej kontener wystartuje.
+
+Wynikająca z tego kolejność uruchamiania:
+
+1. redis
+2. receiver
+3. firewall
+4. sender
+
+Compose automatycznie tworzy sieć dla projektu i podłącza do niej wszystkie usługi. Dlatego w kodzie wystarczy wpisać nazwę usługi, np. http://firewall:5001, a Docker sam zamieni ją na adres właściwego kontenera.
+
+## Jak działa command
+
+Plik Dockerfile buduje jeden obraz, który zawiera Pythona, biblioteki z requirements.txt i wszystkie trzy skrypty:
+
+```
+FROM python:3.12-slim
+
+WORKDIR /code
+ENV PYTHONUNBUFFERED=1
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+```
+
+- FROM - obraz bazowy z Pythonem
+- WORKDIR /code - katalog roboczy, do którego trafiają pliki projektu
+- ENV PYTHONUNBUFFERED=1 - logi są wypisywane od razu, więc widać je w docker compose logs
+- COPY requirements.txt i RUN pip install - instalacja bibliotek, z opcją --no-cache-dir, żeby nie powiększać obrazu
+- COPY . . - skopiowanie kodu projektu do katalogu /code
+
+Dockerfile nie zawiera polecenia CMD, więc sam obraz nie wie, który skrypt ma uruchomić. Tę informację podaje dopiero command w docker-compose.yml.
+
+Działanie command krok po kroku na przykładzie usługi sender:
+
+1. Compose tworzy kontener z obrazu zbudowanego z Dockerfile
+2. Domyślne polecenie obrazu zostaje zastąpione wartością command
+3. W katalogu /code uruchamia się polecenie python sender.py
+4. Skrypt uruchamia serwer Flask na porcie 5000 (app.run w ostatniej linii pliku)
+5. Kontener działa tak długo, jak działa ten skrypt. Jeśli skrypt się zakończy lub ulegnie awarii, kontener się zatrzyma
+
+Dzięki temu jeden Dockerfile obsługuje trzy różne usługi:
+
+- sender uruchamia python sender.py
+- firewall uruchamia python firewall.py
+- receiver uruchamia python receiver.py
+
+Bez command kontener uruchomiłby domyślne polecenie obrazu python:3.12-slim, czyli sam interpreter Pythona, i od razu by się zakończył.
+
+Port w app.run w każdym skrypcie musi się zgadzać z portem kontenera w sekcji ports.
+
+Polecenie uruchomione w każdym kontenerze widać w kolumnie COMMAND po wpisaniu:
+
+```
+docker compose ps
+```
 
 ## Przebieg komunikacji
 
@@ -96,9 +198,9 @@ Strony wszystkich trzech usług odświeżają się automatycznie co sekundę.
 2. Sender wysyła wiadomość do firewalla
 3. Firewall zamienia zakazane słowa na gwiazdki
 4. Firewall przekazuje odfiltrowaną wiadomość do receivera
-5. Firewall zapisuje wiadomość wraz z listą zamienionych słów
-6. Receiver zapisuje i wyświetla odebraną wiadomość
-7. Sender zapisuje wiadomość ze statusem dostarczenia
+5. Firewall zapisuje wiadomość w Redisie wraz z listą zamienionych słów
+6. Receiver zapisuje wiadomość w Redisie i wyświetla ją na swojej stronie
+7. Sender zapisuje wiadomość w Redisie ze statusem dostarczenia
 
 ## Zasady filtrowania
 
@@ -127,7 +229,7 @@ Przykładowy wpis zapisany przez firewall:
 
 ## Konfiguracja
 
-Zakazane słowa ustawia zmienna środowiskowa BANNED_WORDS w sekcji environment usługi firewall w pliku docker-compose.yml. Słowa oddziela się przecinkami.
+Zakazane słowa ustawia zmienna środowiskowa BANNED_WORDS w sekcji environment usługi firewall. Słowa oddziela się przecinkami.
 
 ```
 BANNED_WORDS: "idiot,stupid,damn,hate"
@@ -135,23 +237,13 @@ BANNED_WORDS: "idiot,stupid,damn,hate"
 
 Zmiana tej zmiennej zmienia działanie filtra bez przebudowy obrazu. Wystarczy ponownie uruchomić kontenery.
 
-Dockerfile korzysta z oficjalnego obrazu python:3.12-slim. Biblioteki instalowane są z opcją --no-cache-dir, żeby nie powiększać obrazu. Zmienna PYTHONUNBUFFERED=1 sprawia, że logi usług są widoczne od razu w docker compose logs.
-
-Usługi sender, firewall i receiver są budowane z tego samego Dockerfile, a różnią się poleceniem uruchomienia ustawionym w sekcji command.
-
-## Zależności między usługami
-
-- receiver uruchamia się po redisie
-- firewall uruchamia się po redisie i receiverze
-- sender uruchamia się po redisie i firewallu
-
 ## Uruchomienie
 
 Na czystym środowisku należy wykonać polecenia:
 
 ```
-git clone https://github.com/HyeroDrimm/Infrastruktura-systemowa.git
-cd .../Infrastruktura-systemowa
+git clone https://github.com/LOGIN/NAZWA-REPO.git
+cd NAZWA-REPO
 docker compose up --build
 ```
 
