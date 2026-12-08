@@ -23,6 +23,14 @@ Pliki:
 - docker-compose.yml - uruchamia wszystkie kontenery i tworzy sieć między nimi
 - architektura.png - diagram architektury
 
+## Obrazy w Docker Hub
+
+Obrazy usług są dostępne w Docker Hub z tagiem 20261208:
+
+- sender - https://hub.docker.com/repository/docker/hyerodrimm/sender/general
+- firewall - https://hub.docker.com/repository/docker/hyerodrimm/firewall/general
+- receiver - https://hub.docker.com/repository/docker/hyerodrimm/receiver/general
+
 ## Architektura
 
 ![Diagram architektury](architektura.png)
@@ -98,6 +106,7 @@ services:
 
   sender:
     build: .
+    image: hyerodrimm/sender:20261208
     command: python sender.py
     ports:
       - "5000:5000"
@@ -107,6 +116,7 @@ services:
 
   firewall:
     build: .
+    image: hyerodrimm/firewall:20261208
     command: python firewall.py
     ports:
       - "5001:5001"
@@ -118,6 +128,7 @@ services:
 
   receiver:
     build: .
+    image: hyerodrimm/receiver:20261208
     command: python receiver.py
     ports:
       - "5002:5002"
@@ -128,7 +139,7 @@ services:
 Znaczenie poszczególnych elementów:
 
 - services - lista usług, czyli kontenerów do uruchomienia. Nazwa usługi (redis, sender, firewall, receiver) jest jednocześnie nazwą, pod którą kontener jest widoczny w sieci Docker.
-- image - gotowy obraz pobierany z Docker Hub. Używa go tylko redis, bo nie potrzebuje własnego kodu.
+- image - nazwa i tag obrazu. Redis ma tylko image, więc jego gotowy obraz jest pobierany z Docker Hub. Usługi sender, firewall i receiver mają image razem z build, więc zbudowany obraz dostaje nazwę hyerodrimm/NAZWA:20261208, pod którą jest wysyłany do Docker Hub.
 - build: . - obraz jest budowany z pliku Dockerfile w bieżącym katalogu. Kropka oznacza katalog, w którym leży docker-compose.yml.
 - command - polecenie uruchamiane w kontenerze po starcie. Szczegóły w następnym rozdziale.
 - ports - przekierowanie portów w formacie "port_na_hoście:port_w_kontenerze". Na przykład "5000:5000" oznacza, że adres localhost:5000 na komputerze prowadzi do portu 5000 w kontenerze sender. Redis nie ma sekcji ports, więc jest dostępny tylko dla innych kontenerów.
